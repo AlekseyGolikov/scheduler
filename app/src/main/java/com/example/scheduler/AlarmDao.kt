@@ -1,0 +1,23 @@
+//AlarmDao.kt
+package com.example.scheduler
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AlarmDao {
+    @Query("SELECT * FROM alarms ORDER BY time ASC")
+    fun getAll(): Flow<List<Alarm>>
+
+    @Query("SELECT * FROM alarms")
+    suspend fun getAllOnce(): List<Alarm>
+
+    @Insert
+    suspend fun insert(alarm: Alarm): Long
+
+    @Delete
+    suspend fun delete(alarm: Alarm)
+}
