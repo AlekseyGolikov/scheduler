@@ -28,4 +28,11 @@ interface AlarmDao {
     @Query("DELETE FROM alarms WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    // полное удаление всех записей одним запросом
+    @Query("DELETE FROM alarms")
+    suspend fun deleteAll()
+
+    // удаление всех записей одной группы (все повторы будильника)
+    @Query("DELETE FROM alarms WHERE groupId = :groupId")
+    suspend fun deleteByGroup(groupId: Long)
 }

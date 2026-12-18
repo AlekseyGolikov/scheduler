@@ -1,4 +1,4 @@
-//AlarmScheduler.kt
+//AlarmScheduler.kt — без изменений
 package com.example.scheduler
 
 import android.app.AlarmManager

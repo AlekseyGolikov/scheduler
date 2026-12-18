@@ -3,10 +3,12 @@ package com.example.scheduler
 
 import android.Manifest
 import android.app.AlarmManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,7 +16,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,15 +35,20 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -52,6 +58,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,19 +68,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZoneId
 import android.net.Uri
 import androidx.compose.material3.HorizontalDivider
 import java.time.format.DateTimeFormatter
 import androidx.lifecycle.lifecycleScope
-import androidx.compose.runtime.LaunchedEffect
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import kotlinx.coroutines.launch
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 
 
 class MainActivity : ComponentActivity() {
@@ -123,12 +128,18 @@ fun AlarmScreen(dao: AlarmDao) {
     var date by remember { mutableStateOf<LocalDate?>(null) }
     var time by remember { mutableStateOf<LocalTime?>(null) }
     var soundUri by remember { mutableStateOf<Uri?>(null) }
+    var soundName by remember { mutableStateOf<String?>(null) }
     var vibrate by remember { mutableStateOf(true) }
     var selectedDays by remember { mutableStateOf(List(7) { false }) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var formDayIndex by remember { mutableStateOf(0) }
-    var editingId by remember { mutableStateOf<Long?>(null) }
+    // группа редактируемого будильника: null — создание нового, иначе — правка всей группы
+    var editingGroupId by remember { mutableStateOf<Long?>(null) }
+    var repeatExpanded by remember { mutableStateOf(false) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    // запись, для которой открыт диалог удаления (с повторами)
+    var alarmToDelete by remember { mutableStateOf<Alarm?>(null) }
 
 
     // количество активных будильников на каждый день недели
@@ -164,6 +175,7 @@ fun AlarmScreen(dao: AlarmDao) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
             soundUri = uri
+            soundName = getSoundDisplayName(context, uri)
         }
     }
 
@@ -190,11 +202,16 @@ fun AlarmScreen(dao: AlarmDao) {
                                 .fillMaxWidth()
                                 .height(64.dp),
                             onClick = {
-                                // открыли форму с предвыбранным днём
-                                selectedDays = List(7) { it == index }
+                                // открыли форму «с нуля»: все поля пустые
+                                message = ""
+                                date = null
+                                time = null
+                                soundUri = null
+                                soundName = null
+                                vibrate = true
+                                selectedDays = List(7) { false }
                                 formDayIndex = index
-                                editingId = null
-                                date = shiftDateToWeekday(LocalDate.now(), index)
+                                editingGroupId = null
                                 showForm = true
                             }
                         ) {
@@ -236,6 +253,19 @@ fun AlarmScreen(dao: AlarmDao) {
                         }
                     }
                 }
+
+                // ---------- Кнопка удаления всех будильников ----------
+                Spacer(modifier = Modifier.height(32.dp))
+
+                OutlinedButton(
+                    onClick = { showDeleteAllConfirm = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Удалить все будильники")
+                }
             } else {
                 // ---------- ФОРМА УСТАНОВКИ БУДИЛЬНИКА ----------
                 OutlinedTextField(
@@ -271,49 +301,74 @@ fun AlarmScreen(dao: AlarmDao) {
                     }
                 )
 
-                // ---------- дни недели: выбор через пресеты ----------
-                Column(
+                // ---------- Установить повтор: выпадающий список ----------
+                // подпись в поле: определяется текущим набором выбранных дней
+                val repeatLabel = when {
+                    selectedDays.none { it } -> "Не повторять"
+                    selectedDays == List(7) { it == todayIndex } -> "Только сегодня"
+                    selectedDays == List(7) { it < 5 } -> "Будни"
+                    selectedDays == List(7) { it >= 5 } -> "Выходные"
+                    selectedDays.all { it } -> "Каждый день"
+                    else -> days[selectedDays.indexOfFirst { it }]  // отдельный день недели (после «Редактировать»)
+                }
+
+                ExposedDropdownMenuBox(
+                    expanded = repeatExpanded,
+                    onExpandedChange = { repeatExpanded = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp)
-                        .border(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outline,
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .padding(12.dp)
                 ) {
-                    Text(
-                        text = "Установить повтор",
-                        style = MaterialTheme.typography.titleSmall
+                    OutlinedTextField(
+                        value = repeatLabel,
+                        onValueChange = { },
+                        readOnly = true,
+                        label = { Text("Установить повтор") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = repeatExpanded)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                     )
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ExposedDropdownMenu(
+                        expanded = repeatExpanded,
+                        onDismissRequest = { repeatExpanded = false }
                     ) {
-                        // 1) повтор по текущему дню недели
-                        FilterChip(
-                            selected = selectedDays == List(7) { it == todayIndex },
-                            onClick = { selectedDays = List(7) { it == todayIndex } },
-                            label = { Text("Только сегодня") }
+                        DropdownMenuItem(
+                            text = { Text("Не повторять") },
+                            onClick = {
+                                selectedDays = List(7) { false }
+                                repeatExpanded = false
+                            }
                         )
-                        // 2) будни: Пн–Пт
-                        FilterChip(
-                            selected = selectedDays == List(7) { it < 5 },
-                            onClick = { selectedDays = List(7) { it < 5 } },
-                            label = { Text("Будни") }
+                        DropdownMenuItem(
+                            text = { Text("Только сегодня") },
+                            onClick = {
+                                selectedDays = List(7) { it == todayIndex }
+                                repeatExpanded = false
+                            }
                         )
-                        // 3) выходные: Сб, Вс
-                        FilterChip(
-                            selected = selectedDays == List(7) { it >= 5 },
-                            onClick = { selectedDays = List(7) { it >= 5 } },
-                            label = { Text("Выходные") }
+                        DropdownMenuItem(
+                            text = { Text("Будни") },
+                            onClick = {
+                                selectedDays = List(7) { it < 5 }
+                                repeatExpanded = false
+                            }
                         )
-                        // 4) каждый день
-                        FilterChip(
-                            selected = selectedDays.all { it },
-                            onClick = { selectedDays = List(7) { true } },
-                            label = { Text("Каждый день") }
+                        DropdownMenuItem(
+                            text = { Text("Выходные") },
+                            onClick = {
+                                selectedDays = List(7) { it >= 5 }
+                                repeatExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Каждый день") },
+                            onClick = {
+                                selectedDays = List(7) { true }
+                                repeatExpanded = false
+                            }
                         )
                     }
                 }
@@ -321,7 +376,11 @@ fun AlarmScreen(dao: AlarmDao) {
 
                 // мелодия
                 TextButton(onClick = { soundPicker.launch(arrayOf("audio/*")) }) {
-                    Text("Звук: ${if (soundUri == null) "по умолчанию" else "выбран"}")
+                    Text(
+                        text = "Звук: ${soundName ?: "по умолчанию"}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 // вибрация
@@ -362,14 +421,26 @@ fun AlarmScreen(dao: AlarmDao) {
                                     .map { shiftDateToWeekday(d, it) }
                             else listOf(d)
 
+                        // маска выбранных дней сохраняется в записи,
+                        // чтобы при редактировании восстановить пресет повтора
+                        val repeatMask = selectedDays.indices.fold(0) { acc, i ->
+                            if (selectedDays[i]) acc or (1 shl i) else acc
+                        }
+
                         scope.launch {
-                            // в режиме редактирования снимаем старый будильник и убираем его из базы —
-                            // ниже создадим новые по актуальным значениям формы
-                            val editId = editingId
-                            if (editId != null) {
-                                dao.deleteById(editId)
-                                AlarmScheduler.cancel(context, editId)
+                            // в режиме редактирования снимаем из AlarmManager и удаляем из базы
+                            // ВСЕ записи группы (все повторы), затем создаём новые
+                            val editGroup = editingGroupId
+                            if (editGroup != null) {
+                                alarms.filter { it.groupId == editGroup }.forEach { alarm ->
+                                    AlarmScheduler.cancel(context, alarm.id)
+                                }
+                                dao.deleteByGroup(editGroup)
                             }
+
+                            // новая группа получает свежий идентификатор,
+                            // редактируемая — сохраняет прежний
+                            val groupId = editGroup ?: System.currentTimeMillis()
 
                             var scheduled = 0
                             for (targetDate in targets) {
@@ -384,7 +455,9 @@ fun AlarmScreen(dao: AlarmDao) {
                                     message = message,
                                     time = trigger,
                                     soundUri = soundUri?.toString(),
-                                    vibrate = vibrate
+                                    vibrate = vibrate,
+                                    repeatDays = repeatMask,
+                                    groupId = groupId
                                 )
                                 val id = dao.insert(alarm)
                                 AlarmScheduler.schedule(context, alarm.copy(id = id))
@@ -398,12 +471,13 @@ fun AlarmScreen(dao: AlarmDao) {
                                 date = null
                                 time = null
                                 soundUri = null
+                                soundName = null
                                 selectedDays = List(7) { false }
-                                editingId = null
+                                editingGroupId = null
                                 showForm = false
                                 Toast.makeText(
                                     context,
-                                    if (editId != null) "Изменения сохранены" else "Установлено будильников: $scheduled",
+                                    if (editGroup != null) "Изменения сохранены" else "Установлено будильников: $scheduled",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
@@ -413,12 +487,12 @@ fun AlarmScreen(dao: AlarmDao) {
                         .fillMaxWidth()
                         .padding(top = 16.dp)
                 ) {
-                    Text(if (editingId == null) "Установить будильник" else "Сохранить изменения")
+                    Text(if (editingGroupId == null) "Установить будильник" else "Сохранить изменения")
                 }
 
                 OutlinedButton(
                     onClick = {
-                        editingId = null
+                        editingGroupId = null
                         showForm = false
                     },
                     modifier = Modifier
@@ -497,13 +571,17 @@ fun AlarmScreen(dao: AlarmDao) {
                                         val zoned = Instant.ofEpochMilli(alarm.time)
                                             .atZone(ZoneId.systemDefault())
 
-                                        editingId = alarm.id
+                                        editingGroupId = alarm.groupId
                                         message = alarm.message
                                         date = zoned.toLocalDate()
                                         time = zoned.toLocalTime()
                                         soundUri = alarm.soundUri?.let { Uri.parse(it) }
+                                        soundName = alarm.soundUri
+                                            ?.let { Uri.parse(it) }
+                                            ?.let { getSoundDisplayName(context, it) }
                                         vibrate = alarm.vibrate
-                                        selectedDays = List(7) { (zoned.dayOfWeek.value - 1) == it }
+                                        // восстанавливаем набор повторов из сохранённой маски
+                                        selectedDays = List(7) { alarm.repeatDays and (1 shl it) != 0 }
                                         formDayIndex = zoned.dayOfWeek.value - 1
                                         showForm = true
                                     }) {
@@ -515,10 +593,7 @@ fun AlarmScreen(dao: AlarmDao) {
                                     }
 
                                     IconButton(onClick = {
-                                        scope.launch {
-                                            dao.delete(alarm)
-                                            AlarmScheduler.cancel(context, alarm.id)
-                                        }
+                                        alarmToDelete = alarm
                                     }) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
@@ -578,10 +653,93 @@ fun AlarmScreen(dao: AlarmDao) {
             text = { TimePicker(state = state) }
         )
     }
+
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            title = { Text("Удалить все будильники?") },
+            text = { Text("Будут удалены все записи (${alarms.size} шт.). Отменить это нельзя.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteAllConfirm = false
+                    scope.launch {
+                        // сначала снимаем все будильники из AlarmManager,
+                        // иначе они прозвенят «из ниоткуда» после удаления из базы
+                        alarms.forEach { alarm ->
+                            AlarmScheduler.cancel(context, alarm.id)
+                        }
+                        dao.deleteAll()
+                    }
+                }) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false }) { Text("Отмена") }
+            }
+        )
+    }
+
+    if (alarmToDelete != null) {
+        // повторы этой записи в базе
+        val groupAlarms = alarms.filter { it.groupId == alarmToDelete!!.groupId }
+
+        if (groupAlarms.size > 1) {
+            AlertDialog(
+                onDismissRequest = { alarmToDelete = null },
+                title = { Text("Удалить будильник?") },
+                text = { Text("У этой записи есть повторы (${groupAlarms.size} шт.). Что удалить?") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val group = alarmToDelete!!.groupId
+                        alarmToDelete = null
+                        scope.launch {
+                            groupAlarms.forEach { alarm ->
+                                AlarmScheduler.cancel(context, alarm.id)
+                            }
+                            dao.deleteByGroup(group)
+                        }
+                    }) { Text("Все повторы") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            val target = alarmToDelete!!
+                            alarmToDelete = null
+                            scope.launch {
+                                AlarmScheduler.cancel(context, target.id)
+                                dao.deleteById(target.id)
+                            }
+                        }) { Text("Только эту запись") }
+                        TextButton(onClick = { alarmToDelete = null }) { Text("Отмена") }
+                    }
+                }
+            )
+        } else {
+            // повторов нет — удаляем сразу, без вопросов
+            val target = alarmToDelete!!
+            alarmToDelete = null
+            LaunchedEffect(Unit) {
+                AlarmScheduler.cancel(context, target.id)
+                dao.deleteById(target.id)
+            }
+        }
+    }
 }
 
 // сдвигает дату на ближайший указанный день недели (0 = Пн … 6 = Вс)
 private fun shiftDateToWeekday(base: LocalDate, dayIndex: Int): LocalDate {
     val diff = (dayIndex + 1 - base.dayOfWeek.value + 7) % 7
     return base.plusDays(diff.toLong())
+}
+
+// возвращает имя файла мелодии по его Uri (null, если узнать не удалось)
+private fun getSoundDisplayName(context: Context, uri: Uri): String? {
+    return try {
+        context.contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    } catch (e: Exception) {
+        null
+    }
 }
