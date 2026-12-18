@@ -29,24 +29,32 @@ object AlarmScheduler {
             putExtra(EXTRA_SOUND, alarm.soundUri)
             putExtra(EXTRA_VIBRATE, alarm.vibrate)
         }
+
         val pending = PendingIntent.getBroadcast(
             context,
             alarm.id.toInt(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
         manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.time, pending)
     }
 
     fun cancel(context: Context, id: Long) {
         val manager = context.getSystemService(AlarmManager::class.java)
+
+        // extras не участвуют в сопоставлении PendingIntent (filterEquals их игнорирует),
+        // важны только класс ресивера в интенте и requestCode
         val intent = Intent(context, AlarmReceiver::class.java)
+
         val pending = PendingIntent.getBroadcast(
             context,
             id.toInt(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
         manager.cancel(pending)
+        pending.cancel()
     }
 }

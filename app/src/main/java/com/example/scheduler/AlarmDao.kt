@@ -20,4 +20,12 @@ interface AlarmDao {
 
     @Delete
     suspend fun delete(alarm: Alarm)
+
+    // удаление одним запросом — быстрее, чем по одному
+    @Query("DELETE FROM alarms WHERE time <= :now")
+    suspend fun deleteExpired(now: Long)
+
+    @Query("DELETE FROM alarms WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
 }
