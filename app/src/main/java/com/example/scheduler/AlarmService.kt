@@ -1,3 +1,4 @@
+//AlarmService.kt
 package com.example.scheduler
 
 import android.app.NotificationChannel
@@ -64,6 +65,8 @@ class AlarmService : Service() {
         val message = intent?.getStringExtra(AlarmScheduler.EXTRA_MESSAGE) ?: "Будильник"
         val soundUri = intent?.getStringExtra(AlarmScheduler.EXTRA_SOUND)
         val vibrate = intent?.getBooleanExtra(AlarmScheduler.EXTRA_VIBRATE, true) ?: true
+        // громкость мелодии, 0..100 % — по умолчанию максимальная
+        val volume = intent?.getIntExtra(AlarmScheduler.EXTRA_VOLUME, 100) ?: 100
 
         // обязательный вызов в первые 5 секунд после startForegroundService
         startForeground(notificationId, buildNotification(message))
@@ -83,6 +86,10 @@ class AlarmService : Service() {
                 )
                 isLooping = true
                 prepare()
+                // громкость плеера: 0..100 % → 0.0..1.0 на оба канала;
+                // это независимая от системной громкости регулировка именно этой мелодии
+                val vol = volume.coerceIn(0, 100) / 100f
+                setVolume(vol, vol)
                 start()
             }
         } catch (_: Exception) {

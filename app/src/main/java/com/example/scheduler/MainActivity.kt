@@ -5,6 +5,9 @@ import android.Manifest
 import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -51,6 +54,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -58,6 +62,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -130,6 +135,8 @@ fun AlarmScreen(dao: AlarmDao) {
     var soundUri by remember { mutableStateOf<Uri?>(null) }
     var soundName by remember { mutableStateOf<String?>(null) }
     var vibrate by remember { mutableStateOf(true) }
+    // громкость мелодии, 0..100 %
+    var volume by remember { mutableStateOf(100) }
     var selectedDays by remember { mutableStateOf(List(7) { false }) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
@@ -179,6 +186,56 @@ fun AlarmScreen(dao: AlarmDao) {
         }
     }
 
+    // ---------- предпрослушивание: играет, пока удерживается бегунок громкости ----------
+    var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun startPreview(volumePct: Int) {
+        // уже играет — просто подстраиваем громкость, не пересоздавая плеер
+        previewPlayer?.let { player ->
+            try {
+                val vol = volumePct.coerceIn(0, 100) / 100f
+                player.setVolume(vol, vol)
+            } catch (_: Exception) { }
+            return
+        }
+
+        try {
+            val mp = MediaPlayer()
+            // если мелодия не выбрана — играем системный звук будильника;
+            // soundUri здесь уже Uri? — парсить его не нужно
+            val source = soundUri
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            mp.setDataSource(context, source)
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            mp.isLooping = true
+            val vol = volumePct.coerceIn(0, 100) / 100f
+            mp.setVolume(vol, vol)
+            mp.prepare()
+            mp.start()
+            previewPlayer = mp
+        } catch (_: Exception) {
+            // файл недоступен — просто не звучит
+        }
+    }
+
+    fun stopPreview() {
+        try {
+            previewPlayer?.stop()
+            previewPlayer?.release()
+        } catch (_: Exception) { }
+        previewPlayer = null
+    }
+
+    // уходим из формы — глушим предпрослушивание, если вдруг ещё играет
+    DisposableEffect(Unit) {
+        onDispose { stopPreview() }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = { TopAppBar(title = { Text("Будильник") }) }
@@ -209,6 +266,7 @@ fun AlarmScreen(dao: AlarmDao) {
                                 soundUri = null
                                 soundName = null
                                 vibrate = true
+                                volume = 100
                                 selectedDays = List(7) { false }
                                 formDayIndex = index
                                 editingGroupId = null
@@ -383,6 +441,27 @@ fun AlarmScreen(dao: AlarmDao) {
                     )
                 }
 
+                // ---------- громкость мелодии ----------
+                Text(
+                    text = "Громкость: ${volume}%",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = volume.toFloat(),
+                    onValueChange = {
+                        volume = it.toInt()
+                        // пока бегунок удерживается — мелодия играет,
+                        // громкость подстраивается без перезапуска плеера
+                        startPreview(it.toInt())
+                    },
+                    onValueChangeFinished = {
+                        // отпустили бегунок — тишина
+                        stopPreview()
+                    },
+                    valueRange = 0f..100f,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 // вибрация
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
@@ -457,7 +536,8 @@ fun AlarmScreen(dao: AlarmDao) {
                                     soundUri = soundUri?.toString(),
                                     vibrate = vibrate,
                                     repeatDays = repeatMask,
-                                    groupId = groupId
+                                    groupId = groupId,
+                                    volume = volume
                                 )
                                 val id = dao.insert(alarm)
                                 AlarmScheduler.schedule(context, alarm.copy(id = id))
@@ -472,6 +552,7 @@ fun AlarmScreen(dao: AlarmDao) {
                                 time = null
                                 soundUri = null
                                 soundName = null
+                                volume = 100
                                 selectedDays = List(7) { false }
                                 editingGroupId = null
                                 showForm = false
@@ -559,6 +640,7 @@ fun AlarmScreen(dao: AlarmDao) {
                                         Text(
                                             text = buildString {
                                                 if (alarm.soundUri != null) append("звук · ")
+                                                if (alarm.soundUri != null) append("громкость ${alarm.volume}% · ")
                                                 if (alarm.vibrate) append("вибрация")
                                                 if (!alarm.soundUri.isNullOrBlank() && !alarm.vibrate) append("тихий")
                                             }.ifBlank { "тихий" },
@@ -580,6 +662,7 @@ fun AlarmScreen(dao: AlarmDao) {
                                             ?.let { Uri.parse(it) }
                                             ?.let { getSoundDisplayName(context, it) }
                                         vibrate = alarm.vibrate
+                                        volume = alarm.volume
                                         // восстанавливаем набор повторов из сохранённой маски
                                         selectedDays = List(7) { alarm.repeatDays and (1 shl it) != 0 }
                                         formDayIndex = zoned.dayOfWeek.value - 1

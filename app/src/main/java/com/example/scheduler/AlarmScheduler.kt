@@ -1,4 +1,4 @@
-//AlarmScheduler.kt — без изменений
+//AlarmScheduler.kt
 package com.example.scheduler
 
 import android.app.AlarmManager
@@ -12,6 +12,9 @@ object AlarmScheduler {
     const val EXTRA_MESSAGE = "message"
     const val EXTRA_SOUND = "sound"
     const val EXTRA_VIBRATE = "vibrate"
+    const val EXTRA_REPEAT_DAYS = "repeatDays"
+    const val EXTRA_GROUP_ID = "groupId"
+    const val EXTRA_VOLUME = "volume"
 
     fun schedule(context: Context, alarm: Alarm) {
         val manager = context.getSystemService(AlarmManager::class.java)
@@ -28,6 +31,11 @@ object AlarmScheduler {
             putExtra(EXTRA_MESSAGE, alarm.message)
             putExtra(EXTRA_SOUND, alarm.soundUri)
             putExtra(EXTRA_VIBRATE, alarm.vibrate)
+            // повторы и группа нужны AlarmActivity для кнопки «Отложить» —
+            // отложенный будильник должен сохранить принадлежность к группе
+            putExtra(EXTRA_REPEAT_DAYS, alarm.repeatDays)
+            putExtra(EXTRA_GROUP_ID, alarm.groupId)
+            putExtra(EXTRA_VOLUME, alarm.volume)
         }
 
         val pending = PendingIntent.getBroadcast(

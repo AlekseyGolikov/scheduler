@@ -8,9 +8,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +23,25 @@ class AlarmReceiver : BroadcastReceiver() {
             ?: "Будильник" // дефолт вместо return — чтобы доходили до удаления из базы
         val soundUri = intent.getStringExtra(AlarmScheduler.EXTRA_SOUND)
         val vibrate = intent.getBooleanExtra(AlarmScheduler.EXTRA_VIBRATE, true)
+        val repeatDays = intent.getIntExtra(AlarmScheduler.EXTRA_REPEAT_DAYS, 0)
+        val groupId = intent.getLongExtra(AlarmScheduler.EXTRA_GROUP_ID, 0)
+        val volume = intent.getIntExtra(AlarmScheduler.EXTRA_VOLUME, 100)
+
+        // активити будильника — то самое окно с «Отключить» и «Отложить на 10 минут»
+        val openAlarm = PendingIntent.getActivity(
+            context, id.toInt(),
+            Intent(context, AlarmActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                putExtra(AlarmScheduler.EXTRA_ID, id)
+                putExtra(AlarmScheduler.EXTRA_MESSAGE, message)
+                putExtra(AlarmScheduler.EXTRA_SOUND, soundUri)
+                putExtra(AlarmScheduler.EXTRA_VIBRATE, vibrate)
+                putExtra(AlarmScheduler.EXTRA_REPEAT_DAYS, repeatDays)
+                putExtra(AlarmScheduler.EXTRA_GROUP_ID, groupId)
+                putExtra(AlarmScheduler.EXTRA_VOLUME, volume)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val manager = NotificationManagerCompat.from(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -34,15 +50,12 @@ class AlarmReceiver : BroadcastReceiver() {
                     "alarm_channel",
                     "Будильники",
                     NotificationManager.IMPORTANCE_HIGH
-                )
+                ).apply {
+                    setBypassDnd(true)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                }
             )
         }
-
-        val openApp = PendingIntent.getActivity(
-            context, 0,
-            Intent(context, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
 
         val vibrationPattern = longArrayOf(0L, 1000L, 100L, 1000L, 100L, 1000L)
 
@@ -52,8 +65,8 @@ class AlarmReceiver : BroadcastReceiver() {
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setContentIntent(openApp)
-            .setFullScreenIntent(openApp, true)
+            .setContentIntent(openAlarm)
+            .setFullScreenIntent(openAlarm, true)
             .setAutoCancel(true)
             .setVibrate(if (vibrate) vibrationPattern else longArrayOf())
             .build()
@@ -64,12 +77,33 @@ class AlarmReceiver : BroadcastReceiver() {
             // уведомления запрещены — будильник просто не покажется
         }
 
+        // на Android 10+ прямой запуск активити из фона запрещён — окно откроет
+        // полноэкранное уведомление выше. На старых версиях запускаем напрямую:
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            try {
+                context.startActivity(
+                    Intent(context, AlarmActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        putExtra(AlarmScheduler.EXTRA_ID, id)
+                        putExtra(AlarmScheduler.EXTRA_MESSAGE, message)
+                        putExtra(AlarmScheduler.EXTRA_SOUND, soundUri)
+                        putExtra(AlarmScheduler.EXTRA_VIBRATE, vibrate)
+                        putExtra(AlarmScheduler.EXTRA_REPEAT_DAYS, repeatDays)
+                        putExtra(AlarmScheduler.EXTRA_GROUP_ID, groupId)
+                        putExtra(AlarmScheduler.EXTRA_VOLUME, volume)
+                    }
+                )
+            } catch (_: Exception) {
+            }
+        }
+
         // ---- звук и вибрация теперь в foreground-сервисе ----
         val serviceIntent = Intent(context, AlarmService::class.java)
             .putExtra(AlarmScheduler.EXTRA_ID, id)
             .putExtra(AlarmScheduler.EXTRA_MESSAGE, message)
             .putExtra(AlarmScheduler.EXTRA_SOUND, soundUri)
             .putExtra(AlarmScheduler.EXTRA_VIBRATE, vibrate)
+            .putExtra(AlarmScheduler.EXTRA_VOLUME, volume)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
